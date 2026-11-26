@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { SLUG_PATTERN } from '@lib/slug';
 import { isValidSiteTarget } from '@lib/ad-banners';
+import { isValidSitiosDestino } from '@lib/hero-banners';
 
 const slugField = z
   .string()
@@ -103,7 +104,13 @@ export const heroBannerSchema = z.object({
   descripcion: richTextRequired,
   'imagen-2': imageUrl,
   'fechas-despliegue': heroDateRange,
-  'pagina-despliegue': heroPageOption,
+  // Multi-destination (comma-separated or `all`). Replaces the legacy `pagina-despliegue`.
+  'sitios-destino': z
+    .string()
+    .nullish()
+    .refine(isValidSitiosDestino, 'Sitio no válido. Usa los sitios de la lista o "all".'),
+  // LEGACY single destination. Optional now; only used while `sitios-destino` is empty.
+  'pagina-despliegue': heroPageOption.nullish(),
   // Optional. Webflow returns `null` (not `undefined`) for empty fields, so use
   // `.nullish()` (accepts both null and undefined) rather than `.optional()`.
   'imagen-cabecera': z
@@ -140,6 +147,10 @@ export const heroBannerSchema = z.object({
   'posicion-imagen-de-esquina': cornerPosition.nullish(),
   'ancho-maximo-imagen-de-esquina': z.number().int().min(1).nullish(),
   'alto-maximo-imagen-de-esquina': z.number().int().min(1).nullish(),
+}).superRefine((v, ctx) => {
+  if (!(v['sitios-destino'] ?? '').trim() && !v['pagina-despliegue']) {
+    ctx.addIssue({ code: 'custom', path: ['sitios-destino'], message: 'Elige al menos un sitio' });
+  }
 });
 export type HeroBannerFields = z.infer<typeof heroBannerSchema>;
 

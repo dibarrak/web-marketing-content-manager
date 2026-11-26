@@ -1,7 +1,14 @@
 import { zodResolver } from '@hookform/resolvers/zod';
+import {
+  HERO_BANNER_ALL,
+  HERO_BANNER_SITES,
+  parseSitiosDestino,
+  serializeSitiosDestino,
+} from '@lib/hero-banners';
 import { slugify } from '@lib/slug';
 import { useEffect, useRef } from 'react';
 import { Controller, useForm } from 'react-hook-form';
+import { MultiSelectField } from './fields/MultiSelectField';
 import AlternateColorField from './fields/AlternateColorField';
 import { ColorField } from './fields/ColorField';
 import CouponDisplayField from './fields/CouponDisplayField';
@@ -26,6 +33,20 @@ interface Props {
 }
 
 const PAGE_OPTIONS = ['Home', 'Promociones', 'Registrate Hoy', 'Amazon', 'Temu', 'Prototype', 'Longtail'] as const;
+const SITE_OPTIONS = [
+  ...HERO_BANNER_SITES.map((v) => ({ value: v, label: v })),
+  { value: HERO_BANNER_ALL, label: 'Todos los sitios' },
+] as const;
+
+/** "Todos los sitios" excludes the individual sites and vice versa. */
+function nextSelection(prev: string[], next: string[]): string[] {
+  const hadAll = prev.includes(HERO_BANNER_ALL);
+  const hasAll = next.includes(HERO_BANNER_ALL);
+  if (hasAll && !hadAll) return [HERO_BANNER_ALL];
+  if (hasAll && hadAll && next.length > 1) return next.filter((s) => s !== HERO_BANNER_ALL);
+  return next;
+}
+
 const BUTTON_VARIANTS = [
   'primary',
   'secondary',
@@ -51,7 +72,8 @@ const EMPTY: HeroBannerFields = {
   descripcion: '',
   'imagen-2': '',
   'fechas-despliegue': '',
-  'pagina-despliegue': 'Home',
+  'sitios-destino': '',
+  'pagina-despliegue': null,
   'imagen-cabecera': '',
   'texto-descripcion-auxiliar': '',
   'texto-copy-auxiliar': '',
@@ -110,6 +132,7 @@ export default function HeroBannerForm({
 
   const nameValue = watch('name');
   const slugValue = watch('slug');
+  const legacyValue = watch('pagina-despliegue');
   useEffect(() => {
     if (editMode.current) return;
     setValue('slug', slugify(nameValue ?? ''), { shouldValidate: true });
@@ -169,15 +192,22 @@ export default function HeroBannerForm({
         <div className={styles.grid}>
           <Controller
             control={control}
-            name="pagina-despliegue"
+            name="sitios-destino"
             render={({ field }) => (
-              <SelectField
-                label="Página despliegue"
-                required
-                options={PAGE_OPTIONS}
-                value={field.value ?? ''}
-                onChange={field.onChange}
-                error={errors['pagina-despliegue']?.message}
+              <MultiSelectField
+                label="Sitios destino"
+                required={!legacyValue}
+                options={SITE_OPTIONS}
+                value={parseSitiosDestino(field.value)}
+                onChange={(next) =>
+                  field.onChange(serializeSitiosDestino(nextSelection(parseSitiosDestino(field.value), next)))
+                }
+                error={errors['sitios-destino']?.message}
+                help={
+                  legacyValue
+                    ? `Este banner usa el destino legacy "${legacyValue}". Al elegir sitios aquí, el legacy deja de aplicarse.`
+                    : 'Puedes elegir varios para reutilizar el banner en más de un sitio.'
+                }
               />
             )}
           />

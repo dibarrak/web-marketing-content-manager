@@ -9,7 +9,7 @@ import {
 import { slugify } from '@lib/slug';
 import { useEffect, useRef } from 'react';
 import { Controller, useForm } from 'react-hook-form';
-import { CheckboxGroupField } from './fields/CheckboxGroupField';
+import { MultiSelectField } from './fields/MultiSelectField';
 import CouponDisplayField from './fields/CouponDisplayField';
 import fieldStyles from './fields/fields.module.scss';
 import RichTextField from './fields/RichTextField';
@@ -242,7 +242,7 @@ export default function AutomatizedAdBannerForm({
           control={control}
           name="site-target"
           render={({ field }) => (
-            <CheckboxGroupField
+            <MultiSelectField
               label="Sitios de destino"
               required
               options={SITE_OPTIONS}

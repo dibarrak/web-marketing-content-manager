@@ -20,6 +20,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import { blogFieldsFromWebflow, blogFieldsToWebflow } from '@lib/blog-fields';
 import { matchesSiteTarget } from '@lib/ad-banners';
+import { heroMatchesSite } from '@lib/hero-banners';
 import AutomatizedAdBannerForm from '../forms/AutomatizedAdBannerForm';
 import BlogPostForm from '../forms/BlogPostForm';
 import CouponFilterForm from '../forms/CouponFilterForm';
@@ -483,7 +484,7 @@ function CollectionPageInner({ collectionKey, collectionId, displayName, singula
               if (getStatus(display) !== filters.status) return false;
             }
             if (filters.siteDestination && collectionKey === 'heroBanners') {
-              if (item.fieldData['pagina-despliegue'] !== filters.siteDestination) return false;
+              if (!heroMatchesSite(item.fieldData['sitios-destino'], item.fieldData['pagina-despliegue'], filters.siteDestination)) return false;
             }
             if (filters.siteDestination && collectionKey === 'automatizedAdBanners') {
               const target = item.fieldData['site-target'];

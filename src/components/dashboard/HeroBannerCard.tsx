@@ -7,6 +7,7 @@ import gsap from "gsap";
 import { CopyPlus, SquarePen, SquareX } from 'lucide-react';
 import styles from "./collectionCard.module.scss";
 import PublishStateBadge from './PublishStateBadge';
+import { effectiveSites } from '@lib/hero-banners';
 
 type AnyFields = Record<string, unknown> & { name: string; slug: string };
 
@@ -261,7 +262,7 @@ export default function HeroBannerCard({
               <span className={styles.label}>Sitio de destino</span>
               <p className={styles.siteTargetWrapper}>
                 <span className={styles.siteTarget}>
-                  {str(f["pagina-despliegue"])}
+                  {effectiveSites(f["sitios-destino"], f["pagina-despliegue"]).join(", ") || "—"}
                 </span>
                 <GlobeCheck size={16} />
               </p>

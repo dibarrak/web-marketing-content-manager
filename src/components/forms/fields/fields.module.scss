@@ -578,3 +578,38 @@
     }
   }
 }
+
+/* Multi-select dropdown (MultiSelectField) */
+.multiTrigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $space-2;
+  width: 100%;
+  min-height: 36px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.multiPlaceholder {
+  color: $color-text-muted;
+}
+
+.multiCaret {
+  flex: 0 0 auto;
+  color: $color-text-muted;
+}
+
+.multiOption {
+  display: flex;
+  align-items: center;
+  gap: $space-2;
+  padding: $space-2 $space-3;
+  border-radius: $radius-sm;
+  font-weight: normal;
+  font-size: 14px;
+  cursor: pointer;
+  &:hover {
+    background: $color-bg;
+  }
+}
