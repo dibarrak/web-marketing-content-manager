@@ -11,6 +11,7 @@ import { isAdmin } from '@lib/authz';
 import { BENEFITS_COLLECTION } from '@lib/config/sites';
 import { getSnapshot } from '@lib/benefits/snapshots';
 import { fetchAllBenefitItems } from '@lib/benefits/items';
+import { requestDeadline } from '@lib/merchant-sync/webflow';
 import { computeDiff, type TiendaRef } from '@lib/benefits/sync';
 import { webflowErrorResponse } from '@lib/webflow/error-response';
 
@@ -47,7 +48,11 @@ export const POST: APIRoute = async ({ request, locals }) => {
         { status: 404 },
       );
     }
-    const existing = await fetchAllBenefitItems(env, BENEFITS_COLLECTION.collectionId);
+    // Budgeted like the apply route: without a deadline a 429 here would sleep
+    // up to MAX_RETRY_SECONDS per attempt and turn into a gateway 504.
+    const existing = await fetchAllBenefitItems(env, BENEFITS_COLLECTION.collectionId, {
+      deadlineAt: requestDeadline(),
+    });
     const report = computeDiff(data, existing, tiendas);
     return Response.json(report);
   } catch (err) {

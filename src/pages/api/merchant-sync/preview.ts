@@ -9,8 +9,18 @@ import type { APIRoute } from 'astro';
 import { isAdmin } from '@lib/authz';
 import { MERCHANT_SYNC } from '@lib/config/sites';
 import { getWebflow } from '@lib/webflow';
-import { computeMerchantDiff } from '@lib/merchant-sync/sync';
-import { listAllItems, bySlug, byMerchantId, tiendasByMerchantId } from '@lib/merchant-sync/webflow';
+import {
+  computeMerchantDiff,
+  hasDeleteRows,
+  type ExistingItem,
+} from '@lib/merchant-sync/sync';
+import {
+  listAllItems,
+  bySlug,
+  byMerchantId,
+  tiendasByMerchantId,
+  requestDeadline,
+} from '@lib/merchant-sync/webflow';
 import { webflowErrorResponse } from '@lib/webflow/error-response';
 
 export const prerender = false;
@@ -28,11 +38,17 @@ export const POST: APIRoute = async ({ request, locals }) => {
     const env = locals.runtime.env;
     const wf = getWebflow(env, MERCHANT_SYNC.workspace);
 
+    // Tiendas (~4.8k items, ~48 calls) is only read to resolve the cascade
+    // delete, so it is skipped entirely on an Alta/Actualización-only batch.
+    const retry = { deadlineAt: requestDeadline() };
+    const needsTiendas = hasDeleteRows(rows);
     const [categoryItems, channelItems, merchantItems, tiendaItems] = await Promise.all([
-      listAllItems(wf, MERCHANT_SYNC.categoryCollectionId),
-      listAllItems(wf, MERCHANT_SYNC.channelCollectionId),
-      listAllItems(wf, MERCHANT_SYNC.merchantsCollectionId),
-      listAllItems(wf, MERCHANT_SYNC.tiendasCollectionId),
+      listAllItems(wf, MERCHANT_SYNC.categoryCollectionId, retry),
+      listAllItems(wf, MERCHANT_SYNC.channelCollectionId, retry),
+      listAllItems(wf, MERCHANT_SYNC.merchantsCollectionId, retry),
+      needsTiendas
+        ? listAllItems(wf, MERCHANT_SYNC.tiendasCollectionId, retry)
+        : Promise.resolve([] as ExistingItem[]),
     ]);
 
     const report = computeMerchantDiff(

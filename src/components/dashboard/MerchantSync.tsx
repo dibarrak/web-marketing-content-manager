@@ -1,6 +1,6 @@
 import { api } from '@lib/api-client';
 import { AxiosError } from 'axios';
-import { ArrowLeft, ChevronDown, ChevronRight, FileUp, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronRight, FileUp, RefreshCw, Wand2 } from 'lucide-react';
 import Papa from 'papaparse';
 import { Fragment, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { toast, Toaster } from 'sonner';
@@ -28,6 +28,7 @@ interface MerchantEntry {
   tiendaItemIds?: string[];
   errors?: string[];
   warnings?: string[];
+  alreadyExists?: boolean;
 }
 
 interface MerchantDiffReport {
@@ -43,7 +44,31 @@ interface ApplyResultRow {
   action: 'create' | 'update' | 'delete';
   ok: boolean;
   error?: string;
+  /** Transient failure (Webflow rate limit) — nothing was written. */
+  retryable?: boolean;
 }
+
+interface BackfillResult {
+  total: number;
+  /** Items with no Rango at the start of this pass. */
+  missing: number;
+  /** Items whose name is blank, so no bucket can be derived. */
+  unnamed: number;
+  updated: number;
+  remaining: number;
+  results: { merchantId: string; name: string; error?: string }[];
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Webflow's quota is per minute, so a batch stopped by a 429 succeeds on a
+ * later pass without any change to the CSV. Listing the ~5.4k-item Merchants
+ * collection costs ~54 of the 150 calls/min on its own, so a CSV of more than
+ * a couple of batches will hit the quota no matter how it is sliced.
+ */
+const RATE_LIMIT_COOLDOWN_MS = 65_000;
+const MAX_RETRY_PASSES = 4;
 
 const STATUS_LABEL: Record<EntryStatus, string> = {
   create: 'Alta',
@@ -87,6 +112,7 @@ export default function MerchantSync({ siteId }: Props) {
   const [query, setQuery] = useState('');
   const [visibleStatuses, setVisibleStatuses] = useState<Set<EntryStatus>>(new Set(ALL_STATUSES));
   const [lastFailures, setLastFailures] = useState<ApplyResultRow[]>([]);
+  const [backfilling, setBackfilling] = useState(false);
 
   const onFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -136,6 +162,10 @@ export default function MerchantSync({ siteId }: Props) {
     () => displayEntries.filter((e) => ACTIONABLE.includes(e.status)),
     [displayEntries],
   );
+  const alreadyExistsCount = useMemo(
+    () => report?.entries.filter((e) => e.alreadyExists).length ?? 0,
+    [report],
+  );
   const selectedCounts = useMemo(() => {
     const counts = { create: 0, update: 0, delete: 0 };
     if (!report) return counts;
@@ -152,24 +182,76 @@ export default function MerchantSync({ siteId }: Props) {
     const toastId = toast.loading(`Aplicando ${merchantIds.length} cambios…`);
     // Sent in small batches: one request for the whole CSV exceeds the ~20s
     // gateway timeout (504) even though the server may keep working.
-    const BATCH_SIZE = 10;
+    const BATCH_SIZE = 25;
     let applied = 0;
-    const failures: ApplyResultRow[] = [];
-    try {
-      for (let i = 0; i < merchantIds.length; i += BATCH_SIZE) {
-        const batch = merchantIds.slice(i, i + BATCH_SIZE);
-        toast.loading(`Aplicando ${Math.min(i + batch.length, merchantIds.length)}/${merchantIds.length}…`, {
+    let failures: ApplyResultRow[] = [];
+    let batchErrors = 0;
+
+    /** Applies one pass over `ids`, returning the rows that did not land. */
+    const runPass = async (ids: string[], label: string): Promise<ApplyResultRow[]> => {
+      const passFailures: ApplyResultRow[] = [];
+      for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+        const batch = ids.slice(i, i + BATCH_SIZE);
+        toast.loading(`${label} ${Math.min(i + batch.length, ids.length)}/${ids.length}…`, {
           id: toastId,
         });
-        const res = await api.post<{ applied: number; failed: number; results: ApplyResultRow[] }>(
-          '/merchant-sync/apply',
-          { rows, merchantIds: batch },
-        );
-        applied += res.data.applied;
-        failures.push(...res.data.results.filter((r) => !r.ok));
+        // A failing batch must not abort the rest: the previous version threw
+        // out of the loop on the first 504, so every later merchant was never
+        // attempted and the ones the dead request had already written in
+        // Webflow showed up in neither the count nor the failure list.
+        try {
+          const res = await api.post<{ applied: number; failed: number; results: ApplyResultRow[] }>(
+            '/merchant-sync/apply',
+            { rows, merchantIds: batch },
+          );
+          applied += res.data.applied;
+          passFailures.push(...res.data.results.filter((r) => !r.ok));
+        } catch (err) {
+          batchErrors++;
+          const description = errMessage(err, 'El lote no respondió.');
+          for (const merchantId of batch) {
+            const entry = report?.entries.find((e) => e.merchantId === merchantId);
+            passFailures.push({
+              merchantId,
+              name: entry?.name ?? '',
+              action: (entry?.status ?? 'update') as ApplyResultRow['action'],
+              ok: false,
+              // Not marked retryable: a request that never answered may still
+              // have written the row, so replaying it could duplicate an Alta.
+              error: `Lote sin respuesta (${description}). Puede haberse aplicado parcialmente; vuelve a previsualizar.`,
+            });
+          }
+        }
       }
-      if (failures.length > 0) {
-        setLastFailures(failures);
+      return passFailures;
+    };
+
+    try {
+      failures = await runPass(merchantIds, 'Aplicando');
+
+      // Rows the server itself marked transient (429 / out of budget) wrote
+      // nothing, so they are replayed once Webflow's per-minute quota resets.
+      for (let pass = 1; pass <= MAX_RETRY_PASSES; pass++) {
+        const retryable = failures.filter((r) => r.retryable);
+        if (retryable.length === 0) break;
+        for (let left = RATE_LIMIT_COOLDOWN_MS; left > 0; left -= 5_000) {
+          toast.loading(
+            `Rate limit de Webflow — ${retryable.length} pendiente(s), reintento en ${Math.ceil(left / 1000)}s…`,
+            { id: toastId },
+          );
+          await sleep(Math.min(5_000, left));
+        }
+        const settled = failures.filter((r) => !r.retryable);
+        failures = [...settled, ...(await runPass(retryable.map((r) => r.merchantId), `Reintento ${pass}:`))];
+      }
+
+      setLastFailures(failures);
+      if (batchErrors > 0) {
+        toast.error(`${applied} aplicados, ${batchErrors} lote(s) sin respuesta`, {
+          id: toastId,
+          description: 'La previsualización se recargó: vuelve a aplicar lo que siga pendiente.',
+        });
+      } else if (failures.length > 0) {
         toast.warning(`${applied} aplicados, ${failures.length} con error`, {
           id: toastId,
           description: 'Revisa el detalle debajo de la barra de progreso.',
@@ -180,16 +262,62 @@ export default function MerchantSync({ siteId }: Props) {
           description: 'Publica el sitio para reflejarlos en vivo.',
         });
       }
-      await preview();
-    } catch (err) {
-      setLastFailures(failures);
-      toast.error(`Error al aplicar (${applied} aplicados antes del fallo)`, {
-        id: toastId,
-        description: errMessage(err, 'Vuelve a previsualizar el CSV para ver qué quedó pendiente.'),
-      });
     } finally {
+      // Always re-read Webflow: after a batch that didn't answer, this is the
+      // only way to tell what actually landed.
+      await preview().catch(() => undefined);
       setApplying(false);
       setConfirmApply(false);
+    }
+  };
+
+  /**
+   * Fills the derived "Rango" on items that have none. The route can only do
+   * ~80 per request (listing the collection eats most of Webflow's quota), so
+   * it is called until it reports nothing remaining.
+   */
+  const backfillRango = async () => {
+    setBackfilling(true);
+    const toastId = toast.loading('Revisando Rango faltante…');
+    let updated = 0;
+    try {
+      for (let pass = 1; ; pass++) {
+        const res = await api.post<BackfillResult>('/merchant-sync/backfill-rango', {});
+        updated += res.data.updated;
+        if (res.data.missing === 0) {
+          toast.success('Todos los merchants ya tienen Rango', { id: toastId });
+          return;
+        }
+        if (res.data.remaining === 0) break;
+        // No progress and nothing left to try: stop instead of looping forever.
+        if (res.data.updated === 0) {
+          toast.warning(`${updated} actualizados, ${res.data.remaining} pendientes`, {
+            id: toastId,
+            description:
+              res.data.results[0]?.error ?? 'Espera un minuto (rate limit) y vuelve a intentar.',
+          });
+          return;
+        }
+        for (let left = RATE_LIMIT_COOLDOWN_MS; left > 0; left -= 5_000) {
+          toast.loading(
+            `${updated} con Rango — ${res.data.remaining} pendientes, continúo en ${Math.ceil(left / 1000)}s…`,
+            { id: toastId },
+          );
+          await sleep(Math.min(5_000, left));
+        }
+        if (pass >= MAX_RETRY_PASSES * 3) break;
+      }
+      toast.success(`${updated} merchants con Rango asignado`, {
+        id: toastId,
+        description: 'Publica el sitio para reflejarlo en vivo.',
+      });
+    } catch (err) {
+      toast.error(`Error al rellenar Rango (${updated} actualizados antes del fallo)`, {
+        id: toastId,
+        description: errMessage(err, 'Intenta de nuevo.'),
+      });
+    } finally {
+      setBackfilling(false);
     }
   };
 
@@ -229,7 +357,7 @@ export default function MerchantSync({ siteId }: Props) {
               type="button"
               className={styles.secondary}
               onClick={() => fileInputRef.current?.click()}
-              disabled={loading || applying}
+              disabled={loading || applying || backfilling}
             >
               <FileUp size={16} /> {fileName || 'Elegir archivo…'}
             </button>
@@ -246,16 +374,25 @@ export default function MerchantSync({ siteId }: Props) {
           type="button"
           className={styles.secondary}
           onClick={preview}
-          disabled={!rows || loading || applying}
+          disabled={!rows || loading || applying || backfilling}
         >
           <RefreshCw size={16} /> {loading ? 'Cargando…' : 'Previsualizar'}
+        </button>
+        <button
+          type="button"
+          className={styles.secondary}
+          onClick={backfillRango}
+          disabled={loading || applying || backfilling}
+          title="Asigna el Rango (A-C, D-F, …) a los merchants que no lo tengan, a partir de su nombre"
+        >
+          <Wand2 size={16} /> {backfilling ? 'Rellenando Rango…' : 'Rellenar Rango faltante'}
         </button>
         {report && !report.headerError && (
           <button
             type="button"
             className={styles.primary}
             onClick={() => setConfirmApply(true)}
-            disabled={selected.size === 0 || applying}
+            disabled={selected.size === 0 || applying || backfilling}
           >
             Aplicar seleccionados ({selected.size})
           </button>
@@ -318,8 +455,15 @@ export default function MerchantSync({ siteId }: Props) {
 
           {report.counts.error > 0 && (
             <div className={styles.warnBanner}>
-              ⚠ {report.counts.error} fila(s) con error no se pueden aplicar — corrígelas en el
-              Sheet y vuelve a subir el CSV.
+              ⚠ {report.counts.error} fila(s) con error no se pueden aplicar
+              {alreadyExistsCount > 0 && (
+                <>
+                  , de las cuales <strong>{alreadyExistsCount}</strong> ya están dadas de alta en
+                  Webflow (probablemente de un lote anterior) y no requieren acción
+                </>
+              )}
+              {report.counts.error - alreadyExistsCount > 0 &&
+                ` — corrige las ${report.counts.error - alreadyExistsCount} restantes en el Sheet y vuelve a subir el CSV.`}
             </div>
           )}
 
@@ -419,7 +563,11 @@ export default function MerchantSync({ siteId }: Props) {
       <ConfirmDialog
         open={confirmApply}
         title="Aplicar sincronización"
-        message={`Se aplicarán ${selectedCounts.create} alta(s), ${selectedCounts.update} actualización(es) y ${selectedCounts.delete} baja(s) en Webflow (en staging). Las bajas eliminan también su landing page en Tiendas y despublican los items. Después publica el sitio para reflejarlo en vivo. ¿Continuar?`}
+        message={`Se aplicarán ${selectedCounts.create} alta(s), ${selectedCounts.update} actualización(es) y ${selectedCounts.delete} baja(s) en Webflow (en staging). Las bajas eliminan también su landing page en Tiendas y despublican los items. Después publica el sitio para reflejarlo en vivo.${
+          selected.size > 25
+            ? ' Se aplicará por lotes y puede pausarse ~1 min entre ellos por el rate limit de Webflow: deja esta pestaña abierta.'
+            : ''
+        } ¿Continuar?`}
         confirmLabel="Aplicar"
         cancelLabel="Cancelar"
         destructive={selectedCounts.delete > 0}

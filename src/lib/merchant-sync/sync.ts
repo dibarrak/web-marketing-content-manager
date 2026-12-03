@@ -1,4 +1,5 @@
 import { slugify } from '../slug';
+import { rangoFor, RANGO_FIELD } from './rango';
 
 /**
  * Merchant sync — pure diff engine.
@@ -28,6 +29,8 @@ export const F = {
   channel: 'tipo-de-tienda',
   website: 'link-to-store',
   mapsLink: 'mapa-de-tiendas-fisicas',
+  /** Derived from the name, never read from the CSV — see `./rango`. */
+  rango: RANGO_FIELD,
 } as const;
 
 const FIELD_LABELS: Record<string, string> = {
@@ -36,6 +39,7 @@ const FIELD_LABELS: Record<string, string> = {
   [F.channel]: 'Tipo de tienda',
   [F.website]: 'Sitio web',
   [F.mapsLink]: 'Mapa',
+  [F.rango]: 'Rango',
 };
 
 export type RowAction = 'create' | 'update' | 'delete';
@@ -77,6 +81,13 @@ export interface MerchantEntry {
   tiendaItemIds?: string[];
   errors?: string[];
   warnings?: string[];
+  /**
+   * Set on an Alta row whose merchant_id is already in Webflow. Still an
+   * `error` (never auto-corrected), but it is the expected shape of a CSV
+   * re-uploaded to finish an interrupted batch, so the UI tells the operator
+   * "already created" instead of "fix it in the Sheet".
+   */
+  alreadyExists?: boolean;
 }
 
 export interface MerchantDiffReport {
@@ -269,7 +280,7 @@ function parseMerchantCsvRow(
 function errorEntry(
   row: Pick<ParsedRow, 'row' | 'merchantId' | 'name'>,
   errors: string[],
-  warnings?: string[],
+  opts: { warnings?: string[]; alreadyExists?: boolean } = {},
 ): MerchantEntry {
   return {
     row: row.row,
@@ -279,7 +290,8 @@ function errorEntry(
     changes: [],
     fieldData: {},
     errors,
-    warnings,
+    warnings: opts.warnings,
+    alreadyExists: opts.alreadyExists,
   };
 }
 
@@ -298,7 +310,8 @@ function buildEntry(
     const errors: string[] = [];
     if (existing) {
       errors.push(
-        `El merchant_id ${row.merchantId} ya existe en Webflow — cámbialo a Actualización o Baja.`,
+        `El merchant_id ${row.merchantId} ya existe en Webflow (puede venir de un lote anterior) — ` +
+          `cámbialo a Actualización o Baja si querías modificarlo.`,
       );
     }
     if (!row.categorySlug) errors.push('Falta la categoría.');
@@ -313,7 +326,7 @@ function buildEntry(
       if (!channels[i]) errors.push(`El tipo de tienda "${s}" no existe en Webflow.`);
     });
 
-    if (errors.length > 0) return errorEntry(row, errors);
+    if (errors.length > 0) return errorEntry(row, errors, { alreadyExists: Boolean(existing) });
 
     const channelIds = channels.map((c) => c!.id);
     const fieldData: Record<string, unknown> = {
@@ -323,6 +336,8 @@ function buildEntry(
       [F.category]: category!.id,
       [F.channel]: channelIds,
     };
+    const rango = rangoFor(row.name);
+    if (rango) fieldData[F.rango] = rango;
     const changes: FieldChange[] = [
       { field: 'name', label: FIELD_LABELS.name, before: undefined, after: row.name },
       { field: F.category, label: FIELD_LABELS[F.category], before: undefined, after: category!.name },
@@ -333,6 +348,14 @@ function buildEntry(
         after: channels.map((c) => c!.name).join(', '),
       },
     ];
+    if (rango) {
+      changes.push({
+        field: F.rango,
+        label: FIELD_LABELS[F.rango],
+        before: undefined,
+        after: rango,
+      });
+    }
     if (row.website) {
       const url = normalizeUrl(row.website);
       fieldData[F.website] = url;
@@ -429,6 +452,21 @@ function buildEntry(
       }
     }
 
+    // Derived, so it is reconciled on every Actualización: it follows a
+    // renamed merchant, and backfills an item that was created before the
+    // sync started writing the field at all.
+    const effectiveName = row.name || normalize(existing.fieldData.name);
+    const rango = rangoFor(effectiveName);
+    if (rango && rango !== normalize(existing.fieldData[F.rango])) {
+      changes.push({
+        field: F.rango,
+        label: FIELD_LABELS[F.rango],
+        before: existing.fieldData[F.rango],
+        after: rango,
+      });
+      patch[F.rango] = rango;
+    }
+
     if (row.mapsLink && row.mapsLink !== normalize(existing.fieldData[F.mapsLink])) {
       changes.push({
         field: F.mapsLink,
@@ -475,6 +513,29 @@ function buildEntry(
     tiendaItemIds: tiendas.map((t) => t.id),
     warnings,
   };
+}
+
+/**
+ * True when at least one data row asks for a Baja.
+ *
+ * Lets the preview/apply routes skip listing the ~4.8k-item "Tiendas"
+ * collection (~48 API calls) on the common Alta/Actualización-only batch —
+ * `computeMerchantDiff` only ever reads `existingTiendas` on a delete row, so
+ * an empty map is equivalent there. Deliberately permissive: an unreadable
+ * header or an unrecognized action word returns `true`, so a mistake here
+ * costs a slower request, never a Baja applied without its Tiendas cascade.
+ */
+export function hasDeleteRows(rawRows: string[][]): boolean {
+  const [headerRow, ...dataRows] = rawRows;
+  if (!headerRow) return false;
+  const resolved = resolveColumns(headerRow);
+  if ('error' in resolved) return true;
+  const col = resolved.columns.action;
+  return dataRows.some((cells) => {
+    const raw = normalize(cells[col]);
+    if (raw === '') return false;
+    return normalizeAction(raw) !== 'update' && normalizeAction(raw) !== 'create';
+  });
 }
 
 const EMPTY_COUNTS: Record<EntryStatus, number> = { create: 0, update: 0, delete: 0, error: 0 };

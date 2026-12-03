@@ -1,12 +1,12 @@
 /** Fetch every item of the benefits collection (paginated) as ExistingItem[]. */
 import { getWebflow } from '@lib/webflow';
-import { withRetry } from '@lib/merchant-sync/webflow';
+import { withRetry, type RetryOpts } from '@lib/merchant-sync/webflow';
 import { TIENDA_BENEFIT_REF, type ExistingItem, type TiendaRef } from './sync';
 
 export async function fetchAllBenefitItems(
   env: Env,
   collectionId: string,
-  retry?: { maxWaitSeconds?: number },
+  retry?: RetryOpts,
 ): Promise<ExistingItem[]> {
   const wf = getWebflow(env);
   const all: ExistingItem[] = [];

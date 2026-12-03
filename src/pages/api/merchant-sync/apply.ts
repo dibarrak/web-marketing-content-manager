@@ -16,7 +16,9 @@
  * a batch with many Baja rows can burn through Webflow's per-minute rate
  * limit (each cascade delete costs up to 5 calls), and without a retry a
  * whole block of rows made during the resulting 429 window would silently
- * fail instead of just waiting it out.
+ * fail instead of just waiting it out. All of them share one `deadlineAt`,
+ * so a 429 whose Retry-After exceeds the remaining budget is surfaced as a
+ * failed row instead of sleeping the request into a 504.
  *
  * Rows execute grouped by action (create, then update, then delete) rather
  * than CSV order, so the cheap 1-call rows land before the expensive cascade
@@ -27,8 +29,20 @@ import type { APIRoute } from 'astro';
 import { isAdmin } from '@lib/authz';
 import { MERCHANT_SYNC } from '@lib/config/sites';
 import { getWebflow, WebflowApiError } from '@lib/webflow';
-import { computeMerchantDiff, type ExistingItem, type MerchantEntry } from '@lib/merchant-sync/sync';
-import { listAllItems, bySlug, byMerchantId, tiendasByMerchantId, withRetry } from '@lib/merchant-sync/webflow';
+import {
+  computeMerchantDiff,
+  hasDeleteRows,
+  type ExistingItem,
+  type MerchantEntry,
+} from '@lib/merchant-sync/sync';
+import {
+  listAllItems,
+  bySlug,
+  byMerchantId,
+  tiendasByMerchantId,
+  withRetry,
+  requestDeadline,
+} from '@lib/merchant-sync/webflow';
 import { logAudit } from '@lib/audit';
 import { webflowErrorResponse } from '@lib/webflow/error-response';
 
@@ -40,6 +54,12 @@ interface ApplyResult {
   action: 'create' | 'update' | 'delete';
   ok: boolean;
   error?: string;
+  /**
+   * The row failed for a transient reason (rate limit / out of budget), not a
+   * bad row — nothing was written, so the client can safely re-send it once
+   * Webflow's per-minute quota resets.
+   */
+  retryable?: boolean;
 }
 
 function errorMessage(err: unknown): string {
@@ -47,6 +67,14 @@ function errorMessage(err: unknown): string {
     return err.status === 429 ? 'Rate limit de Webflow; reintenta en un momento.' : err.message;
   }
   return err instanceof Error ? err.message : 'Error desconocido.';
+}
+
+/**
+ * Only a 429 is safe to replay blindly: the request never reached the item,
+ * so re-sending the row cannot duplicate or double-delete anything.
+ */
+function isRetryable(err: unknown): boolean {
+  return err instanceof WebflowApiError && err.status === 429;
 }
 
 export const POST: APIRoute = async ({ request, locals }) => {
@@ -69,14 +97,22 @@ export const POST: APIRoute = async ({ request, locals }) => {
   const { merchantsCollectionId, tiendasCollectionId, siteId, workspace } = MERCHANT_SYNC;
   const wf = getWebflow(env, workspace);
 
+  // Every Webflow call in this request shares one deadline, so a rate-limit
+  // wait is only taken when it still fits — see `withRetry`.
+  const retry = { deadlineAt: requestDeadline() };
+
   let entriesById: Map<string, MerchantEntry>;
   let existingTiendas: Map<string, ExistingItem[]>;
   try {
+    // Tiendas (~4.8k items, ~48 calls) is only needed for the cascade delete.
+    const needsTiendas = hasDeleteRows(rows);
     const [categoryItems, channelItems, merchantItems, tiendaItems] = await Promise.all([
-      listAllItems(wf, MERCHANT_SYNC.categoryCollectionId),
-      listAllItems(wf, MERCHANT_SYNC.channelCollectionId),
-      listAllItems(wf, merchantsCollectionId),
-      listAllItems(wf, tiendasCollectionId),
+      listAllItems(wf, MERCHANT_SYNC.categoryCollectionId, retry),
+      listAllItems(wf, MERCHANT_SYNC.channelCollectionId, retry),
+      listAllItems(wf, merchantsCollectionId, retry),
+      needsTiendas
+        ? listAllItems(wf, tiendasCollectionId, retry)
+        : Promise.resolve([] as ExistingItem[]),
     ]);
     existingTiendas = tiendasByMerchantId(tiendaItems);
     const report = computeMerchantDiff(
@@ -124,31 +160,60 @@ export const POST: APIRoute = async ({ request, locals }) => {
     if (!entry || entry.status === 'error') continue;
     const action = entry.status;
 
+    // Out of budget: report the rest as not attempted and answer 200 rather
+    // than letting the gateway kill the request — a 504 loses the whole
+    // batch, including the rows already written above.
+    if (Date.now() >= retry.deadlineAt) {
+      results.push({
+        merchantId,
+        name: entry.name,
+        action,
+        ok: false,
+        error: 'Sin tiempo en este lote; se reintentará.',
+        retryable: true,
+      });
+      continue;
+    }
+
     try {
       let itemId = entry.itemId;
 
       if (action === 'create') {
-        const created = await withRetry(() =>
-          wf.collections.create(merchantsCollectionId, entry.fieldData as { name: string; slug: string }),
+        const created = await withRetry(
+          () =>
+            wf.collections.create(
+              merchantsCollectionId,
+              entry.fieldData as { name: string; slug: string },
+            ),
+          retry,
         );
         itemId = created.id;
       } else if (action === 'update') {
-        await withRetry(() => wf.collections.update(merchantsCollectionId, entry.itemId!, entry.fieldData));
+        await withRetry(
+          () => wf.collections.update(merchantsCollectionId, entry.itemId!, entry.fieldData),
+          retry,
+        );
       } else {
         // Cascade delete: Tiendas landing page(s) first, then the Merchant
         // item — Webflow refuses the latter while the former still references it.
         for (const tiendaId of entry.tiendaItemIds ?? []) {
           const tienda = tiendaById.get(tiendaId);
           if (tienda && !tienda.isDraft && tienda.lastPublished) {
-            await withRetry(() => wf.collections.unpublishMany(tiendasCollectionId, [tiendaId]));
+            await withRetry(() => wf.collections.unpublishMany(tiendasCollectionId, [tiendaId]), retry);
           }
-          await withRetry(() => wf.collections.remove(tiendasCollectionId, tiendaId));
+          await withRetry(() => wf.collections.remove(tiendasCollectionId, tiendaId), retry);
         }
-        const merchantItem = await withRetry(() => wf.collections.get(merchantsCollectionId, entry.itemId!));
+        const merchantItem = await withRetry(
+          () => wf.collections.get(merchantsCollectionId, entry.itemId!),
+          retry,
+        );
         if (!merchantItem.isDraft && merchantItem.lastPublished) {
-          await withRetry(() => wf.collections.unpublishMany(merchantsCollectionId, [entry.itemId!]));
+          await withRetry(
+            () => wf.collections.unpublishMany(merchantsCollectionId, [entry.itemId!]),
+            retry,
+          );
         }
-        await withRetry(() => wf.collections.remove(merchantsCollectionId, entry.itemId!));
+        await withRetry(() => wf.collections.remove(merchantsCollectionId, entry.itemId!), retry);
       }
 
       await logAudit(env, {
@@ -163,7 +228,16 @@ export const POST: APIRoute = async ({ request, locals }) => {
       });
       results.push({ merchantId, name: entry.name, action, ok: true });
     } catch (err) {
-      results.push({ merchantId, name: entry.name, action, ok: false, error: errorMessage(err) });
+      results.push({
+        merchantId,
+        name: entry.name,
+        action,
+        ok: false,
+        error: errorMessage(err),
+        // A create that failed after the item was written would be replayed as
+        // a duplicate, so only pre-write failures (429) are marked retryable.
+        retryable: isRetryable(err),
+      });
     }
   }
 

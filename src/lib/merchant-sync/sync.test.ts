@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { computeMerchantDiff, F, type ExistingItem, type SlugOption } from './sync';
+import { computeMerchantDiff, hasDeleteRows, F, type ExistingItem, type SlugOption } from './sync';
+import { RANGO_FIELD } from './rango';
 
+// Every fixture is named `M<id>`, so its Rango is M-O. It is set here on
+// purpose: Rango is derived, and an Actualización reconciles it, so a fixture
+// without it would make every unrelated update test also assert a Rango patch.
 const merchant = (id: string, fields: Record<string, unknown> = {}): ExistingItem => ({
   id: `merchant-${id}`,
   isDraft: false,
   lastPublished: '2026-01-01T00:00:00.000Z',
-  fieldData: { [F.merchantId]: id, name: `M${id}`, slug: id, ...fields },
+  fieldData: { [F.merchantId]: id, name: `M${id}`, slug: id, [RANGO_FIELD]: 'M-O', ...fields },
 });
 
 const tienda = (id: string, itemId: string): ExistingItem => ({
@@ -188,5 +192,99 @@ describe('computeMerchantDiff — Baja', () => {
     const report = diff(rows);
     expect(report.counts.error).toBe(1);
     expect(report.entries[0].errors?.[0]).toMatch(/no existe/);
+  });
+});
+
+describe('hasDeleteRows', () => {
+  const row = (action: string): string[] => ['1', 'Uno', 'electronica', 'en-linea', '', '', action];
+
+  it('is false for an Alta/Actualización-only batch, so Tiendas is never listed', () => {
+    expect(hasDeleteRows([HEADER, row('Alta'), row('Actualización'), row('actualizacion')])).toBe(
+      false,
+    );
+  });
+
+  it('detects a Baja in any casing or accentuation', () => {
+    expect(hasDeleteRows([HEADER, row('Alta'), row('BAJA')])).toBe(true);
+    expect(hasDeleteRows([HEADER, row('baja')])).toBe(true);
+  });
+
+  it('ignores blank action cells (date markers and separator rows)', () => {
+    expect(hasDeleteRows([HEADER, ['01/07/2026', '', '', '', '', '', ''], row('Alta')])).toBe(false);
+  });
+
+  it('errs toward listing Tiendas when the action is unreadable', () => {
+    // An unrecognized word becomes an `error` row downstream, but we must not
+    // let a typo'd "Bja" silently skip the cascade-delete lookup.
+    expect(hasDeleteRows([HEADER, row('Bja')])).toBe(true);
+    expect(hasDeleteRows([['nope'], row('Alta')])).toBe(true);
+  });
+
+  it('is false for an empty CSV', () => {
+    expect(hasDeleteRows([])).toBe(false);
+  });
+});
+
+describe('computeMerchantDiff — re-upload of an interrupted batch', () => {
+  it('flags an Alta whose merchant_id already exists, without duplicating it', () => {
+    const rows = [['1', 'Uno', 'electronica', 'en-linea', '', '', 'Alta']];
+    const report = diff(rows, [merchant('1')]);
+    const entry = report.entries[0];
+
+    expect(entry.status).toBe('error');
+    expect(entry.alreadyExists).toBe(true);
+    expect(entry.fieldData).toEqual({});
+    expect(report.counts.create).toBe(0);
+  });
+
+  it('does not flag alreadyExists for an unrelated Alta error', () => {
+    const rows = [['2', 'Dos', 'no-existe', 'en-linea', '', '', 'Alta']];
+    const entry = diff(rows).entries[0];
+
+    expect(entry.status).toBe('error');
+    expect(entry.alreadyExists).toBe(false);
+  });
+});
+
+describe('computeMerchantDiff — Rango', () => {
+  it('derives Rango from the name on an Alta', () => {
+    const rows = [['1', 'Didochi Collection', 'electronica', 'en-linea', '', '', 'Alta']];
+    const entry = diff(rows).entries[0];
+
+    expect(entry.status).toBe('create');
+    expect(entry.fieldData[RANGO_FIELD]).toBe('D-F');
+    expect(entry.changes.find((c) => c.field === RANGO_FIELD)?.after).toBe('D-F');
+  });
+
+  it('never reads Rango from the CSV — the column does not exist there', () => {
+    // All 7 mapped columns carry values; none of them is Rango.
+    const rows = [['1', 'Zara', 'electronica', 'en-linea', '', '', 'Alta']];
+    expect(diff(rows).entries[0].fieldData[RANGO_FIELD]).toBe('V-Z');
+  });
+
+  it('follows a rename on an Actualización', () => {
+    const existing = merchant('1'); // name M1 → M-O
+    const rows = [['1', 'Zara', '', '', '', '', 'Actualización']];
+    const entry = diff(rows, [existing]).entries[0];
+
+    expect(entry.fieldData).toEqual({ name: 'Zara', [RANGO_FIELD]: 'V-Z' });
+    expect(entry.changes.find((c) => c.field === RANGO_FIELD)).toMatchObject({
+      before: 'M-O',
+      after: 'V-Z',
+    });
+  });
+
+  it('backfills a missing Rango on an Actualización that changes nothing else', () => {
+    const existing = merchant('1', { [RANGO_FIELD]: '' });
+    const rows = [['1', '', '', '', '', '', 'Actualización']];
+    const entry = diff(rows, [existing]).entries[0];
+
+    expect(entry.fieldData).toEqual({ [RANGO_FIELD]: 'M-O' });
+  });
+
+  it('leaves an already-correct Rango out of the patch', () => {
+    const existing = merchant('1');
+    const rows = [['1', 'M1', '', '', '', '', 'Actualización']];
+    expect(diff(rows, [existing]).entries[0].fieldData).toEqual({});
   });
 });
