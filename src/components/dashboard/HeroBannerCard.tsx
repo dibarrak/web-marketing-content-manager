@@ -68,6 +68,8 @@ const GRADIENT_MAP: Record<string, string> = {
     'linear-gradient(95.32deg, #0777ff 44.71%, #3df15c 100%)',
   'Variante 6 - Prime Big Deals 26':
     "url('https://cdn.prod.website-files.com/614d688b383096276930acef/6ac4217fb54412e60cd039a8_amazon-prime-bg.webp') center / cover #3378F5",
+  'Variante 7 - Azul-Cielo':
+    'linear-gradient(95.32deg, #fdfeff 44.71%, #b1d8fd 100%)',
 };
 
 function GradientPreview({ value }: { value: unknown }) {

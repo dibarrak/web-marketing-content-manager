@@ -67,6 +67,7 @@ const gradientVariant = z.enum([
   'Variante 4 - Acero-Glacial',
   'Variante 5 - La vida no espera',
   'Variante 6 - Prime Big Deals 26',
+  'Variante 7 - Azul-Cielo',
 ]);
 
 // Rich-text emptiness: TipTap can emit `<p></p>` when blank. Require visible content.

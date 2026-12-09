@@ -63,6 +63,7 @@ const GRADIENT_VARIANTS = [
   'Variante 4 - Acero-Glacial',
   'Variante 5 - La vida no espera',
   'Variante 6 - Prime Big Deals 26',
+  'Variante 7 - Azul-Cielo',
 ] as const;
 
 const EMPTY: HeroBannerFields = {

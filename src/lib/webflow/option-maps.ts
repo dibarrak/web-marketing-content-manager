@@ -46,6 +46,7 @@ const HERO_BANNER_OPTIONS: OptionMap = {
     d5bb27252083be58f8ca5f5abf9987ce: 'Variante 4 - Acero-Glacial',
     '5bc1f8740c3abdf8bfc02cdf351f4652': 'Variante 5 - La vida no espera',
     ad4a8a219a22e0cb206c89d45f18c701: 'Variante 6 - Prime Big Deals 26',
+    '3216bee77e324e58d327562abe5139df': 'Variante 7 - Azul-Cielo',
   },
   'posicion-imagen-de-esquina': {
     '3971d191e4fe5d28d9fdc870943712e7': 'Inferior izquierda',
