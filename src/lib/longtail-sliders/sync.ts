@@ -82,6 +82,13 @@ function registerOption(label: string, id: string): void {
   ['Exclusivos', '563fc2197dc26e7765233d831c465cab'],
   ['Promociones especiales', '90be6deb31df8d9d64538ee31bea4c78'],
   ['QSI', 'c83ec19b4de6dba433302582076c606c'],
+  // Generic carousels not tied to a category (added 2026-12-11).
+  ['Carrusel1', 'f30460bfde269a2a70e2060d97ee4ce7'],
+  ['Carrusel2', '0db9d5289188ba0375049e415906fbf6'],
+  ['Carrusel3', '78d53834fee9a84dade811eee77e94af'],
+  ['Carrusel4', '150bf5b90781332ff0335375b5d419ce'],
+  ['Carrusel5', '58f3671562f48c7fd469ccb977519ac2'],
+  ['Carrusel6', '6ccaa2f25c3987a1ed49241e2438c924'],
 ].forEach(([label, id]) => registerOption(label, id));
 
 /** Known Sheet typos/format drift → canonical (normalized) option label. */
