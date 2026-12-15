@@ -85,11 +85,13 @@ export default function BlogContentField({
 
   const insertEmbed = () => {
     if (!editor) return;
-    const raw = window.prompt('URL del post de Instagram, video de YouTube o Vimeo:');
+    const raw = window.prompt('URL del post de Instagram, video de TikTok, YouTube o Vimeo:');
     if (!raw) return;
     const src = normalizeEmbedSrc(raw);
     if (!src) {
-      setLocalError('URL de embed no válida. Se admiten Instagram (p/reel/tv), YouTube y Vimeo por https.');
+      setLocalError(
+        'URL de embed no válida. Se admiten Instagram (p/reel/tv), TikTok (enlace completo del video, no vm.tiktok.com), YouTube y Vimeo por https.',
+      );
       return;
     }
     setLocalError(null);
@@ -234,7 +236,7 @@ export default function BlogContentField({
                 <button
                   type="button"
                   onClick={insertEmbed}
-                  title="Insertar embed de Instagram, YouTube o Vimeo"
+                  title="Insertar embed de Instagram, TikTok, YouTube o Vimeo"
                 >
                   ▶ embed
                 </button>
