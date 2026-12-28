@@ -1,6 +1,8 @@
+import type { APIContext, MiddlewareNext } from 'astro';
 import { defineMiddleware } from 'astro:middleware';
 import { getAuth } from '@lib/auth';
 import { isSuperAdmin, parseAllowedSections } from '@lib/authz';
+import { applySecurityHeaders } from '@lib/security-headers';
 
 const PUBLIC_PREFIXES = [
   '/login',
@@ -8,7 +10,7 @@ const PUBLIC_PREFIXES = [
   '/reset-password',
   '/api/auth',
   '/api/reset-password',
-  '/api/diag',
+  '/api/csp-report',
   // Ingesta de promociones desde Apps Script: no hay sesión de usuario;
   // se protege con un secreto compartido validado dentro del endpoint.
   '/api/benefits/ingest',
@@ -25,6 +27,20 @@ function matchesPrefix(appPath: string, p: string): boolean {
 }
 
 export const onRequest = defineMiddleware(async (context, next) => {
+  const response = await route(context, next);
+  // Applied to every response, including redirects and 403s.
+  // Redirect responses may have immutable headers: copy if needed.
+  try {
+    applySecurityHeaders(response.headers, BASE);
+    return response;
+  } catch {
+    const copy = new Response(response.body, response);
+    applySecurityHeaders(copy.headers, BASE);
+    return copy;
+  }
+});
+
+async function route(context: APIContext, next: MiddlewareNext): Promise<Response> {
   const url = new URL(context.request.url);
   // Strip mount-path prefix so route checks work identically in local dev and deployed.
   const appPath = url.pathname.startsWith(BASE) ? url.pathname.slice(BASE.length) || '/' : url.pathname;
@@ -73,11 +89,5 @@ export const onRequest = defineMiddleware(async (context, next) => {
     return context.redirect(`${BASE}/dashboard`);
   }
 
-  const response = await next();
-
-  response.headers.set('X-Robots-Tag', 'noindex, nofollow');
-  response.headers.set('X-Frame-Options', 'SAMEORIGIN');
-  response.headers.set('X-Content-Type-Options', 'nosniff');
-
-  return response;
-});
+  return next();
+}
