@@ -65,6 +65,14 @@ export const verifications = sqliteTable('verifications', {
   updatedAt: integer('updated_at', { mode: 'timestamp' }),
 });
 
+// Rate-limit counters for Better Auth (rateLimit.storage = 'database').
+export const rateLimits = sqliteTable('rate_limits', {
+  id: text('id').primaryKey(),
+  key: text('key').notNull().unique(),
+  count: integer('count').notNull(),
+  lastRequest: integer('last_request').notNull(),
+});
+
 // Password reset tokens — for the super-admin "generate reset link" flow
 // (Modo B). The plaintext token lives only in the shared URL; we store its
 // SHA-256 hash. Single-use (usedAt) and time-limited (expiresAt).
