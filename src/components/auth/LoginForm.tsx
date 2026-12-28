@@ -1,15 +1,14 @@
 import { useState, type FormEvent } from 'react';
-import { signIn, signUp } from '@lib/auth-client';
-import { withBase } from '@lib/base-path';
+import { signIn } from '@lib/auth-client';
+import { BASE, withBase } from '@lib/base-path';
+import { safeRedirectPath } from '@lib/safe-redirect';
 import styles from './LoginForm.module.scss';
 
-type Mode = 'signin' | 'signup';
-
-export default function LoginForm({ next = '/dashboard' }: { next?: string }) {
-  const [mode, setMode] = useState<Mode>('signin');
+// Self sign-up is disabled (PRODU-105161 F2): accounts are created only by a
+// super-admin from /admin/users.
+export default function LoginForm({ next }: { next?: string }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [name, setName] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -18,17 +17,17 @@ export default function LoginForm({ next = '/dashboard' }: { next?: string }) {
     setError(null);
     setLoading(true);
     try {
-      const res =
-        mode === 'signin'
-          ? await signIn.email({ email, password })
-          : await signUp.email({ email, password, name });
+      const res = await signIn.email({ email, password });
       if (res.error) {
-        setError(res.error.message ?? 'Unable to authenticate.');
+        // Single neutral message: never reveal whether the account exists.
+        setError('Correo o contraseña incorrectos.');
       } else {
-        window.location.href = next;
+        // Re-validate client-side as defense in depth (the prop is already
+        // sanitized on the server).
+        window.location.href = safeRedirectPath(next, BASE, withBase('dashboard'));
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unexpected error.');
+    } catch {
+      setError('Error inesperado. Intenta de nuevo.');
     } finally {
       setLoading(false);
     }
@@ -36,22 +35,7 @@ export default function LoginForm({ next = '/dashboard' }: { next?: string }) {
 
   return (
     <form className={styles.form} onSubmit={onSubmit} noValidate>
-      <h1 className={styles.title}>
-        {mode === 'signin' ? 'Iniciar sesión' : 'Crear cuenta'}
-      </h1>
-
-      {mode === 'signup' && (
-        <label className={styles.field}>
-          <span>Nombre</span>
-          <input
-            type="text"
-            autoComplete="name"
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </label>
-      )}
+      <h1 className={styles.title}>Iniciar sesión</h1>
 
       <label className={styles.field}>
         <span>Correo</span>
@@ -68,7 +52,7 @@ export default function LoginForm({ next = '/dashboard' }: { next?: string }) {
         <span>Contraseña</span>
         <input
           type="password"
-          autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+          autoComplete="current-password"
           required
           minLength={10}
           value={password}
@@ -76,29 +60,14 @@ export default function LoginForm({ next = '/dashboard' }: { next?: string }) {
         />
       </label>
 
-      {mode === 'signin' && (
-        <a className={styles.forgot} href={withBase('forgot-password')}>
-          ¿Olvidaste tu contraseña?
-        </a>
-      )}
+      <a className={styles.forgot} href={withBase('forgot-password')}>
+        ¿Olvidaste tu contraseña?
+      </a>
 
       {error && <p className={styles.error}>{error}</p>}
 
       <button type="submit" className={styles.submit} disabled={loading}>
-        {loading ? '…' : mode === 'signin' ? 'Entrar' : 'Registrarme'}
-      </button>
-
-      <button
-        type="button"
-        className={styles.toggle}
-        onClick={() => {
-          setError(null);
-          setMode(mode === 'signin' ? 'signup' : 'signin');
-        }}
-      >
-        {mode === 'signin'
-          ? '¿No tienes cuenta? Crea una'
-          : '¿Ya tienes cuenta? Inicia sesión'}
+        {loading ? '…' : 'Entrar'}
       </button>
     </form>
   );
